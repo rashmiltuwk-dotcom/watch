@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GBD-200 console</title>
+<!--
+  Talks to a Casio GBD-200 over Web Bluetooth (Bluefy on an iPhone, Chrome or Edge on a computer).
+  Protocol: github.com/dakk/casio-gshock-bt-proto (MIT), PROTOCOL.md.
+  Not a Casio product. It changes nothing in the watch's firmware.
+
+  Where to edit:
+    PRESETS   the buzz patterns you start with
+    ICONS     icon numbers sent with a message (only 13 is confirmed)
+    onWatch   what happens when the watch sends something, e.g. its Phone Finder
+-->
+<style>
+:root{--ink:#15181c;--soft:#59616b;--line:#d5d9de;--red:#d5001f;--case:#aaa79d;--case2:#8c897f;--lcd:#0d1112;--lit:#e9f1ee}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:#fff;color:var(--ink);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif}
+main{display:grid;grid-template-columns:320px minmax(0,1fr);gap:48px;max-width:1120px;margin:auto;padding:32px 24px 64px}
+aside{position:sticky;top:32px;align-self:start}
+h1{font-size:26px;line-height:1.1;margin:0 0 20px}h2{font-size:20px;margin:0 0 4px}
+section{padding:28px 0;border-top:1px solid var(--line)}section:first-child{border:0;padding-top:0}
+p{margin:0 0 14px;color:var(--soft);max-width:62ch}
+button,input,select{font:inherit;color:inherit;min-height:40px;border-radius:8px;border:1px solid #9aa2ac;background:#fff;padding:6px 14px}
+button{cursor:pointer;font-weight:600}button:hover{border-color:var(--ink)}
+button.go{background:var(--red);border-color:var(--red);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+:focus-visible{outline:3px solid #1a6dff;outline-offset:2px}
+label{display:block;font-size:14px;font-weight:600}label input,label select{display:block;width:100%;margin-top:4px;font-weight:400;font-size:16px}
+label.tick{display:flex;gap:8px;align-items:center;font-weight:400}label.tick input{width:18px;min-height:18px;margin:0}
+.row{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin-bottom:14px}.row>label:not(.tick){flex:1 1 130px}
+.watch{background:var(--case);border-radius:46px;padding:34px 26px;margin-bottom:18px;box-shadow:inset 0 0 0 10px var(--case2)}
+.watch.buzz{animation:bz .09s 8 alternate}@keyframes bz{from{transform:translateX(-3px)}to{transform:translateX(3px)}}
+.lcd{background:var(--lcd);color:var(--lit);border-radius:14px;height:196px;padding:14px;overflow:hidden;overflow-wrap:anywhere;font:600 17px/1.3 ui-monospace,Menlo,monospace}
+.lcd small{display:block;font-size:13px;font-weight:400;opacity:.8}.lcd big{display:block;font-size:38px;line-height:1.2;margin:28px 0 4px}
+#state{font-weight:600;color:var(--ink);margin-bottom:10px}
+#seq{display:grid;grid-template-columns:repeat(16,minmax(0,1fr));gap:5px;margin:14px 0}
+#seq button{min-height:44px;padding:0;border-radius:6px;background:#eef0f2;border-color:#c3c9d0}
+#seq button[aria-pressed=true]{background:var(--ink);border-color:var(--ink)}#seq button.now{outline:3px solid var(--red)}
+#presets button{font-weight:400}#presets button[aria-pressed=true]{border:2px solid var(--ink);font-weight:600}
+.slot{display:grid;grid-template-columns:24px minmax(0,1fr) 78px 78px;gap:8px;align-items:center;margin-bottom:8px}
+#log{height:240px;overflow:auto;background:var(--lcd);color:var(--lit);border-radius:10px;padding:12px;font:13px/1.5 ui-monospace,Menlo,monospace;white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
+#err{color:var(--red);font-weight:600}
+@media(max-width:820px){main{grid-template-columns:minmax(0,1fr);gap:24px}aside{position:static;max-width:none}.watch{max-width:320px;margin-inline:auto}main{padding:20px 16px 48px}#seq{grid-template-columns:repeat(8,minmax(0,1fr))}}
+@media(prefers-reduced-motion:reduce){.watch.buzz{animation:none}}
+</style>
+</head>
+<body>
+<main>
+<aside>
+<h1>GBD-200 console</h1>
+<div class="watch" id="watch"><div class="lcd" id="lcd"></div></div>
+<p id="state" role="status">Not connected</p>
+<div class="row"><button class="go" id="connect">Connect</button><button id="disconnect" disabled>Disconnect</button></div>
+<label>How to connect<select id="mode"><option value="share">Share this iPhone's connection</option><option value="again">Reconnect this device</option><option value="first">First time: pair this device</option></select></label>
+<p id="hint" style="font-size:14px;margin-top:8px"></p>
+<p id="err" role="alert"></p>
+</aside>
+<div>
+<section>
+<h2>Buzz patterns</h2>
+<p>Each black square sends one buzz. The watch has one fixed strength, so rhythm is what you can change.</p>
+<div class="row" id="presets"></div>
+<div id="seq" role="group" aria-label="Buzz pattern steps"></div>
+<div class="row">
+<label>Seconds per square<input type="number" id="gap" min="0.5" max="10" step="0.1"></label>
+<label>Icon<select id="icon"></select></label>
+</div>
+<div class="row">
+<label>From<input id="sender" maxlength="30"></label>
+<label>Title<input id="title" maxlength="40"></label>
+</div>
+<div class="row"><label>Message<input id="message" maxlength="100"></label></div>
+<div class="row"><label class="tick"><input type="checkbox" id="tidy"> Delete the alerts from the watch afterwards</label></div>
+<div class="row"><button class="go" id="play" disabled>Send to watch</button><button id="stop" disabled>Stop</button><button id="preview">Preview here</button><button id="save">Save pattern</button><button id="saveas">Save as new</button><button id="remove">Delete pattern</button></div>
+</section>
+<section>
+<h2>Interval timer</h2>
+<p>Five named steps. Use letters, numbers and / + - _ ! ? &amp;. A step of 0:00 is skipped.</p>
+<div id="slots"></div>
+<div class="row"><label>Repeat<input type="number" id="repeat" min="1" max="20" value="1"></label><button id="readtimer" disabled>Read from watch</button><button id="writetimer" disabled>Write to watch</button></div>
+</section>
+<section>
+<h2>Watch data</h2>
+<div class="row"><button id="time" disabled>Set clock to this computer</button><button id="steps" disabled>Read steps</button></div>
+<p id="data">Phone Finder on the watch makes this page beep, so it works as a remote button.</p>
+</section>
+<section>
+<h2>Traffic log</h2>
+<div class="row"><label>Read a feature, in hex<input id="feat" value="28" maxlength="5"></label><button id="read" disabled>Read</button><button id="copy">Copy log</button></div>
+<pre id="log" tabindex="0"></pre>
+</section>
+</div>
+</main>
+<script>
+const $=i=>document.getElementById(i);
+
+/* ---------- things to edit ---------- */
+const PRESETS=[
+  {name:'Gull',steps:'1010100010101000',gap:1.5,sender:'Gull',title:'Gull',message:'Message from Gull',icon:13},
+  {name:'Urgent',steps:'1111111111111111',gap:1.5,sender:'URGENT',title:'URGENT',message:'Check your phone',icon:13},
+  {name:'Heartbeat',steps:'1100001100001100',gap:1.5,sender:'Gull',title:'Thinking of you',message:'',icon:13},
+  {name:'Single',steps:'1000000000000000',gap:1.5,sender:'Mac',title:'Hello',message:'Test',icon:13}];
+const ICONS={13:'Social (confirmed)',1:'Call (try it)',4:'Chat (try it)',5:'Calendar (try it)',6:'Email (try it)'};
+const PLACE={lat:51.5,lon:-0.12,alt:20};            // sent during connection; London, to match the time zone
+function onWatch(d){
+  if(d[0]===0x0a&&d[1]===2){beep();put(FEAT,[0x0a,1]).catch(()=>{});$('data').textContent='The watch pressed Phone Finder at '+new Date().toLocaleTimeString('en-GB')+'.'}
+  if(d[0]===0x39&&d[1]===0)put(FEAT,timePacket()).catch(()=>{});
+}
+
+/* ---------- packets (pure functions) ---------- */
+const uuid=x=>`26eb${x}-b012-49a8-b1f8-394fb2032b0f`;
+const SERVICE=uuid('000d'),REQ='002c',FEAT='002d',DATA='0023',CONVOY='0024',NOTIF='0030';
+const TOKEN=[0x22,0xa5,0xad,0x64,0x62,0x9b,0xf8,0x3a,0xf2,0x8c,0xe6,0x02];
+const hex=a=>[...a].map(x=>x.toString(16).padStart(2,'0')).join(' ');
+const two=n=>String(n).padStart(2,'0');
+const bcd=n=>(Math.floor(n/10)<<4)|(n%10),unbcd=b=>(b>>4)*10+(b&15);
+const flip=a=>Uint8Array.from(a,x=>x^255);
+function timePacket(d=new Date()){return Uint8Array.from([9,d.getFullYear()&255,d.getFullYear()>>8,d.getMonth()+1,d.getDate(),d.getHours(),d.getMinutes(),d.getSeconds(),d.getDay(),0,1])}
+function namePacket(n='CASIO GBD-200'){const a=new Uint8Array(20);a[0]=0x23;a.set(new TextEncoder().encode(n),1);return a}
+function gpsPackets({lat,lon,alt}){
+  const a=new Uint8Array(20),b=new Uint8Array(20),v=new DataView(a.buffer),w=new DataView(b.buffer);
+  a.set([0x24,0,1]);v.setFloat64(3,lat);v.setFloat64(11,lon);a[19]=4;b.set([0x24,1,1]);w.setFloat64(3,alt);return[a,b]}
+// Keeps whole characters and stays inside one Bluetooth packet.
+function clip(s,n){let b=new TextEncoder().encode(s||'');while(b.length>n){s=[...s].slice(0,-1).join('');b=new TextEncoder().encode(s)}return b}
+function notifPacket({id,sender='',title='',message='',icon=13,vibrate=true,remove=false,when=new Date()}){
+  const ts=`${when.getFullYear()}${two(when.getMonth()+1)}${two(when.getDate())}T${two(when.getHours())}${two(when.getMinutes())}${two(when.getSeconds())}`;
+  const out=[id&255,id>>8&255,id>>16&255,id>>>24,remove?2:0,vibrate?1:0,icon,...new TextEncoder().encode(ts)];
+  for(const f of[clip(sender,30),clip(title,40),[],clip(message,80)])out.push(f.length&255,f.length>>8,...f);
+  return flip(out)}
+const timerName=s=>s.toUpperCase().replace(/ /g,'_').replace(/[^A-Z0-9/+\-_!?&]/g,'').slice(0,14);
+function timerPackets(repeat,slots){
+  const p=slots.map((s,i)=>{const a=new Uint8Array(20);a[0]=0x44;a[1]=i+1;a.set(new TextEncoder().encode(timerName(s.name)),2);return a});
+  return[...p,Uint8Array.from([0x2a,repeat,...slots.flatMap(s=>[bcd(s.sec),bcd(s.min),0])])]}
+
+/* ---------- connection ---------- */
+let device=null,chars={},ready=false,waiters=[],nextId=Math.floor(Date.now()/1000)%1e8,chain=Promise.resolve();
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const log=(dir,c,a)=>{const l=$('log');l.append(`${new Date().toLocaleTimeString('en-GB')} ${dir} ${c}  ${typeof a==='string'?a:hex(a)}\n`);while(l.childNodes.length>400)l.firstChild.remove();l.scrollTop=l.scrollHeight};
+const state=t=>{$('state').textContent=t};
+const err=t=>{$('err').textContent=t||''};
+// One Bluetooth write at a time: Chrome refuses overlapping ones.
+function put(c,bytes){
+  const run=async()=>{const ch=chars[c];if(!ch)throw Error('Not connected');const b=Uint8Array.from(bytes);log('→',c,b);
+    if(c===FEAT||c===DATA)await ch.writeValueWithResponse(b);else await ch.writeValueWithoutResponse(b)};
+  const p=chain.then(run);chain=p.catch(()=>{});return p}
+function waitFor(c,test,ms=6000,what='a reply'){
+  let w;const p=new Promise((ok,no)=>{w={c,test,ok};waiters.push(w);w.t=setTimeout(()=>{waiters=waiters.filter(x=>x!==w);no(Error('The watch did not send '+what))},ms);w.no=no});
+  p.catch(()=>{});return p}
+function received(c,ev){
+  let d=new Uint8Array(ev.target.value.buffer.slice(ev.target.value.byteOffset,ev.target.value.byteOffset+ev.target.value.byteLength));
+  log('←',c,d);
+  if(c===FEAT&&d[0]===255&&d[1]===0x81)d=d.slice(2);
+  const w=waiters.find(x=>x.c===c&&x.test(d));
+  if(w){clearTimeout(w.t);waiters=waiters.filter(x=>x!==w);w.ok(d)}
+  if(c===FEAT)onWatch(d)}
+async function ask(...q){const r=waitFor(FEAT,d=>d[0]===q[0]&&(q[0]!==0x44||d[1]===q[1]),6000,'feature '+hex([q[0]]));await put(REQ,q);return r}
+async function echo(...q){const d=await ask(...q);await put(FEAT,d);return d}
+
+async function handshake(first){
+  if(first){
+    await ask(0x23);await ask(0x10);await put(FEAT,TOKEN);await echo(0x11);await echo(0x3b);
+    const c=Uint8Array.from(await ask(0x3a));if(c.length>=10){c[8]=0xdc;c[9]=0x05;await put(FEAT,c)}
+  }else{await ask(0x22);await ask(0x10);await put(FEAT,namePacket())}
+  await ask(0x26);
+  for(let i=0;i<2;i++){await ask(0x28);await ask(0x20)}
+  await ask(0x28);await echo(0x1d);
+  const a=await ask(0x1e),b=await ask(0x1e);await put(FEAT,a);await put(FEAT,b);
+  for(const g of gpsPackets(PLACE))await put(FEAT,g);
+  const e=await ask(0x1f,0),f=await ask(0x1f,1);await put(FEAT,e);await put(FEAT,f);
+  await echo(0x2f);await echo(0x45);
+  const done=waitFor(FEAT,d=>d[0]===0x47&&d[1]===1,45000,'"ready"');
+  const bond=waitFor(FEAT,d=>d[0]===0x47&&d[1]===2,45000);
+  bond.then(()=>{state('Accept the pairing request if your computer shows one');return put(REQ,[0x28])}).catch(()=>{});
+  await put(FEAT,timePacket());
+  await done;
+  await echo(0x13);
+}
+function enable(on){ready=on;for(const i of['play','readtimer','writetimer','time','steps','read','disconnect'])$(i).disabled=!on;$('connect').disabled=on}
+function dropped(){chars={};enable(false);playing=false;for(const w of waiters){clearTimeout(w.t);w.no(Error('The watch disconnected'))}waiters=[];state('Not connected');log('!','','disconnected')}
+async function connect(){
+  err();$('connect').disabled=true;
+  try{
+    if(!navigator.bluetooth)throw Error('This browser has no Web Bluetooth. Use Bluefy on an iPhone, or Chrome or Edge on a computer.');
+    state('Choose your watch in the list');
+    const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'CASIO'}],optionalServices:[SERVICE]});
+    if(device!==d){device=d;d.addEventListener('gattserverdisconnected',dropped)}
+    state('Connecting');
+    const srv=await d.gatt.connect(),s=await srv.getPrimaryService(SERVICE);
+    for(const c of[REQ,FEAT,DATA,CONVOY,NOTIF]){chars[c]=await s.getCharacteristic(uuid(c))}
+    for(const c of[FEAT,DATA,CONVOY])chars[c].oncharacteristicvaluechanged=e=>received(c,e);
+    await chars[FEAT].startNotifications();
+    state('Setting up. Keep the watch close');
+    const mode=$('mode').value;
+    if(mode!=='share')await handshake(mode==='first'); // sharing writes nothing: the Casio app has already set the watch up
+    if(mode==='first')setMode('again');else put1('gbd.mode',mode);
+    enable(true);state('Connected to '+(d.name||'watch'));
+  }catch(e){
+    if(device?.gatt.connected)device.gatt.disconnect();
+    $('connect').disabled=false;state('Not connected');
+    if(e.name!=='NotFoundError')err(e.message+'.');log('!','',e.name+': '+e.message)}
+}
+
+/* ---------- actions ---------- */
+let playing=false;
+async function play(real){
+  if(playing)return;playing=true;err();$('stop').disabled=false;$('play').disabled=true;
+  const p=form(),ids=[],last=p.steps.lastIndexOf('1');
+  try{for(let i=0;i<=last&&playing;i++){
+    const due=performance.now()+p.gap*1000;mark(i);
+    if(p.steps[i]==='1'){
+      if(real){const id=nextId++;ids.push(id);await put(NOTIF,notifPacket({...p,id}))}
+      $('watch').classList.remove('buzz');void $('watch').offsetWidth;$('watch').classList.add('buzz')}
+    while(playing&&performance.now()<due)await sleep(Math.min(100,Math.max(0,due-performance.now())));
+  }
+  if(real&&$('tidy').checked&&ready)for(const id of ids){await put(NOTIF,notifPacket({...p,id,vibrate:false,remove:true}));await sleep(150)}
+  }catch(e){err('That did not send: '+e.message+'.')}
+  mark(-1);playing=false;$('stop').disabled=true;$('play').disabled=!ready}
+async function readTimer(){
+  const c=await ask(0x2a);$('repeat').value=c[1];
+  for(let i=0;i<5;i++){const n=await ask(0x44,i+1);$('n'+i).value=new TextDecoder().decode(n.slice(2)).replace(/\0.*$/s,'');$('s'+i).value=unbcd(c[2+i*3]);$('m'+i).value=unbcd(c[3+i*3])}}
+async function writeTimer(){
+  const rep=+$('repeat').value,slots=[0,1,2,3,4].map(i=>({name:$('n'+i).value,min:+$('m'+i).value,sec:+$('s'+i).value}));
+  if(!(Number.isInteger(rep)&&rep>=1&&rep<=20))throw Error('Repeat must be 1 to 20');
+  for(const s of slots)if(![s.min,s.sec].every(Number.isInteger)||s.min<0||s.sec<0||s.sec>59||s.min*60+s.sec>3600)throw Error('Each step must be between 0:00 and 60:00');
+  for(const p of timerPackets(rep,slots))await put(FEAT,p);$('data').textContent='Timer written.'}
+async function readSteps(){
+  for(const c of[DATA,CONVOY]){await chars[c].stopNotifications().catch(()=>{});await chars[c].startNotifications()}
+  const buf=[];let len=null;
+  const head=waitFor(DATA,d=>d[0]===0&&d[1]===0x11,10000,'step data').then(d=>{len=d[2]|d[3]<<8});
+  let next=waitFor(CONVOY,()=>true,10000,'step data');
+  await put(DATA,[0,0x11,0,0,0]);buf.push(...await next);await head;
+  while(buf.length<len){try{buf.push(...await waitFor(CONVOY,()=>true,1500))}catch(e){break}}
+  await put(DATA,[4,0x11,0,0,0]);
+  const d=flip(buf);if(d.length<18)throw Error('The step data was too short');
+  const v=new DataView(d.buffer);let st=v.getUint32(7,true),k=v.getUint16(11,true);
+  if(st===0xfffffffe)st=0;if(k===0xfffe)k=0;
+  $('data').textContent=`${st.toLocaleString('en-GB')} steps and ${k.toLocaleString('en-GB')} kcal today, as of ${two(d[5])}:${two(d[6])}.`}
+function beep(){try{const a=new AudioContext(),o=a.createOscillator();o.frequency.value=2000;o.connect(a.destination);o.start();o.stop(a.currentTime+.6)}catch(e){}}
+const act=(id,f)=>$(id).onclick=async()=>{err();$(id).disabled=true;try{await f()}catch(e){err(e.message+'.')}$(id).disabled=!ready};
+
+/* ---------- page ---------- */
+const get1=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}};
+const put1=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
+let presets=get1('gbd.presets',PRESETS),cur=0,steps='';
+if(!Array.isArray(presets)||!presets.length)presets=PRESETS;
+const HINT={share:'Keeps the watch paired to this iPhone. Nothing on the watch is changed when you connect.',again:'For a device you have already paired from this page.',first:'Replaces the current pairing. Unpair the watch from your phone first.'};
+const setMode=m=>{$('mode').value=m;$('hint').textContent=HINT[m];put1('gbd.mode',m)};
+{const m=get1('gbd.mode',/iPhone|iPad/.test(navigator.userAgent)?'share':'first');setMode(HINT[m]?m:'first')}
+$('mode').onchange=()=>setMode($('mode').value);
+for(const[k,v]of Object.entries(ICONS))$('icon').append(new Option(v,k));
+for(let i=0;i<16;i++){const b=document.createElement('button');b.setAttribute('aria-label','Step '+(i+1));b.onclick=()=>{steps=steps.slice(0,i)+(steps[i]==='1'?'0':'1')+steps.slice(i+1);paint()};$('seq').append(b)}
+for(let i=0;i<5;i++){const r=document.createElement('div');r.className='slot';r.innerHTML=`<span>${i+1}</span><input id="n${i}" aria-label="Step ${i+1} name" maxlength="14" value="STEP-${i+1}"><input id="m${i}" type="number" min="0" max="60" value="0" aria-label="Step ${i+1} minutes" title="Minutes"><input id="s${i}" type="number" min="0" max="59" value="0" aria-label="Step ${i+1} seconds" title="Seconds">`;$('slots').append(r)}
+function form(){return{steps,gap:Math.min(10,Math.max(.5,+$('gap').value||1.5)),sender:$('sender').value,title:$('title').value,message:$('message').value,icon:+$('icon').value}}
+const mark=n=>[...$('seq').children].forEach((b,i)=>b.classList.toggle('now',i===n));
+function paint(){[...$('seq').children].forEach((b,i)=>b.setAttribute('aria-pressed',steps[i]==='1'));face()}
+function face(){
+  const f=form(),l=$('lcd'),t=(tag,x)=>{const e=document.createElement(tag);e.textContent=x;return e},d=new Date();
+  l.replaceChildren(t('small',`${f.sender||'No sender'}   ${two(d.getHours())}:${two(d.getMinutes())}`),t('div',f.title),t('div',f.message))}
+function load(i){cur=i;const p=presets[i];steps=p.steps;for(const k of['gap','sender','title','message','icon'])$(k).value=p[k];list();paint()}
+function list(){$('presets').replaceChildren(...presets.map((p,i)=>{const b=document.createElement('button');b.textContent=p.name;b.setAttribute('aria-pressed',i===cur);b.onclick=()=>load(i);return b}));$('remove').disabled=presets.length<2}
+$('save').onclick=()=>{presets[cur]={name:presets[cur].name,...form()};put1('gbd.presets',presets);list()};
+$('saveas').onclick=()=>{presets.push({name:$('title').value.trim()||'Pattern '+(presets.length+1),...form()});cur=presets.length-1;put1('gbd.presets',presets);list()};
+$('remove').onclick=()=>{presets.splice(cur,1);put1('gbd.presets',presets);load(0)};
+for(const i of['sender','title','message'])$(i).oninput=face;
+$('connect').onclick=connect;$('disconnect').onclick=()=>device?.gatt.disconnect();
+$('play').onclick=()=>play(true);$('preview').onclick=()=>play(false);$('stop').onclick=()=>{playing=false};
+act('time',async()=>{await put(FEAT,timePacket());$('data').textContent='Clock set.'});
+act('steps',readSteps);act('readtimer',readTimer);act('writetimer',writeTimer);
+act('read',async()=>{const q=$('feat').value.trim().split(/\s+/).map(x=>parseInt(x,16));if(!q.length||q.length>2||q.some(x=>!(x>=0&&x<256)))throw Error('Enter one or two hex bytes, such as 28 or 1f 00');await ask(...q)});
+$('copy').onclick=()=>navigator.clipboard.writeText($('log').textContent).catch(()=>err('Select the log and copy it by hand.'));
+load(0);setInterval(face,30000);
+</script>
+</body>
+</html>
