@@ -184,8 +184,8 @@ async function connect(){
   err();$('connect').disabled=true;
   try{
     if(!navigator.bluetooth)throw Error('This browser has no Web Bluetooth. Use Bluefy on an iPhone, or Chrome or Edge on a computer.');
-    state('Choose your watch in the list');
-    const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'CASIO'}],optionalServices:[SERVICE]});
+    state('Choose your watch. If the list is empty, turn the watch\'s Airplane Mode on and off');
+    const d=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'CASIO'},{services:[SERVICE]},{services:[0x1804]}],optionalServices:[SERVICE]});
     if(device!==d){device=d;d.addEventListener('gattserverdisconnected',dropped)}
     state('Connecting');
     const srv=await d.gatt.connect(),s=await srv.getPrimaryService(SERVICE);
